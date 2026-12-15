@@ -1,15 +1,21 @@
 {
   "type": "personalav-release",
-  "version": "1.2.0",
-  "published": "2026-10-11T03:33:26.5843495+00:00",
-  "notes": "First release with app update checks",
-  "releaseUrl": "https://github.com/ImVoxxX/anti-virus/releases/tag/V1.2",
+  "version": "1.3.0",
+  "published": "2026-12-15T18:46:38.7792954+00:00",
+  "notes": "\u002Badded automated release flow",
+  "releaseUrl": "https://github.com/ImVoxxX/anti-virus/releases/tag/V1.3",
   "assets": [
     {
       "variant": "framework",
-      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.2/PersonalAV-1.2.0-x64.msi",
-      "sha256": "fa079de7aaecf9198e66260a375ce4851693faa0c9bde5c53dc4e8e7179b654d",
-      "size": 4440064
+      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.3/PersonalAV-1.3.0-x64.msi",
+      "sha256": "6ae30bd3dfe31119fc5689286c87940d2954e6069e9af601f354b8b7d16496db",
+      "size": 4648960
+    },
+    {
+      "variant": "selfcontained",
+      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.3/PersonalAV-1.3.0-x64-selfcontained.msi",
+      "sha256": "f823350fd712ac19f72620e0d0c3db1d04c452e61704a038580cedd4ed20409c",
+      "size": 93446837
     }
   ]
 }
