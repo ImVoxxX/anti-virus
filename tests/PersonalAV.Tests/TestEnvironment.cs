@@ -13,15 +13,21 @@ public sealed class TestEnvironment : IDisposable
         Paths = new AppPaths(Path.Combine(Root, "data"));
         Paths.EnsureCreated(restrictAcl: false);
         Work = Directory.CreateDirectory(Path.Combine(Root, "work")).FullName;
+        Writable = Directory.CreateDirectory(Path.Combine(Work, "writable")).FullName;
         Db = new AvDatabase(Paths.Database);
         Db.Initialize();
         Yara = new YaraRuleSet();
-        Engine = new ScanEngine(Db, Yara, maxFileSize: 1024 * 1024);
+        // Only the "writable" folder counts as user-writable, so heuristic scores don't depend on where %TEMP% is.
+        WritableLocations = new UserWritableLocations(new[] { Writable });
+        Engine = new ScanEngine(Db, Yara, maxFileSize: 1024 * 1024, writableLocations: WritableLocations);
         Quarantine = new QuarantineStore(Paths, Db);
     }
 
     public string Root { get; }
     public string Work { get; }
+    /// <summary>A folder inside <see cref="Work"/> that the engine treats as user-writable.</summary>
+    public string Writable { get; }
+    public UserWritableLocations WritableLocations { get; }
     public AppPaths Paths { get; }
     public AvDatabase Db { get; }
     public YaraRuleSet Yara { get; }

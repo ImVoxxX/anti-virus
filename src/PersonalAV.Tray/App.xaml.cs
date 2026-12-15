@@ -169,9 +169,10 @@ public partial class App : Application
 
         if (_lastState == ScanState.Running && status.State != ScanState.Running)
         {
-            var icon = status.Detections > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info;
+            var icon = status.Detections > 0 || status.Suspicious > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info;
             Notify($"Scan {status.State.ToString().ToLowerInvariant()}",
-                $"{status.FilesScanned:N0} files scanned, {status.Detections} threats found.", icon);
+                $"{status.FilesScanned:N0} files scanned, {status.Detections} threats found" +
+                (status.Suspicious == 0 ? "." : $", {status.Suspicious} suspicious file(s) to review."), icon);
         }
         _lastState = status.State;
 

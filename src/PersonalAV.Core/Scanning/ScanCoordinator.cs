@@ -4,7 +4,10 @@ using PersonalAV.Core.Quarantine;
 
 namespace PersonalAV.Core.Scanning;
 
-/// <summary>Runs one scan job at a time on a background task; detections are quarantined automatically.</summary>
+/// <summary>
+/// Runs one scan job at a time on a background task. Detections are quarantined automatically; suspicious files
+/// (heuristic verdicts) are only recorded, for the user to quarantine or trust.
+/// </summary>
 public sealed class ScanCoordinator
 {
     private readonly ScanEngine _engine;
@@ -126,8 +129,8 @@ public sealed class ScanCoordinator
             _current = null;
         }
         _logger.LogInformation(
-            "Scan {ScanId} {State}: {Scanned} scanned, {Skipped} skipped, {Errors} errors, {Detections} detections",
-            job.Id, final, job.Scanned, job.Skipped, job.Errors, job.Detections);
+            "Scan {ScanId} {State}: {Scanned} scanned, {Skipped} skipped, {Errors} errors, {Detections} detections, {Suspicious} suspicious",
+            job.Id, final, job.Scanned, job.Skipped, job.Errors, job.Detections, job.Suspicious);
     }
 
     private IEnumerable<string> Targets(Job job)
@@ -196,7 +199,9 @@ public sealed class ScanCoordinator
                 Interlocked.Increment(ref job.Scanned);
                 if (verdict.Reason is not null)
                 {
-                    _logger.LogWarning("Not quarantining {Path}: {Reason}", path, verdict.Reason);
+                    _logger.LogWarning(verdict.Engine == ScanEngine.HeuristicEngine
+                        ? "Not flagging {Path}: {Reason}"
+                        : "Not quarantining {Path}: {Reason}", path, verdict.Reason);
                 }
                 break;
             case VerdictKind.Skipped:
@@ -211,7 +216,30 @@ public sealed class ScanCoordinator
                 Interlocked.Increment(ref job.Detections);
                 HandleDetection(job, verdict);
                 break;
+            case VerdictKind.Suspicious:
+                Interlocked.Increment(ref job.Scanned);
+                Interlocked.Increment(ref job.Suspicious);
+                RecordSuspicious(job, verdict);
+                break;
         }
+    }
+
+    private void RecordSuspicious(Job job, FileVerdict verdict)
+    {
+        _logger.LogWarning("Suspicious file {Path} (heuristic score {Score}): {Details}. Not quarantined.",
+            verdict.Path, verdict.Score, verdict.Details);
+        _db.AddDetection(new DetectionRecord
+        {
+            ScanId = job.Id,
+            Path = verdict.Path,
+            Sha256 = verdict.Sha256,
+            ThreatName = verdict.ThreatName!,
+            Engine = verdict.Engine!,
+            DetectedAt = DateTimeOffset.UtcNow,
+            Action = DetectionAction.Suspicious,
+            Score = verdict.Score,
+            Details = verdict.Details,
+        });
     }
 
     private void HandleDetection(Job job, FileVerdict verdict)
@@ -249,7 +277,7 @@ public sealed class ScanCoordinator
         public CancellationTokenSource Cts { get; } = new();
         public Task? Task { get; set; }
         public volatile string? CurrentPath;
-        public long Scanned, Skipped, Errors, Detections;
+        public long Scanned, Skipped, Errors, Detections, Suspicious;
 
         public ScanStatus Snapshot() => new()
         {
@@ -262,6 +290,7 @@ public sealed class ScanCoordinator
             FilesSkipped = Interlocked.Read(ref Skipped),
             Errors = Interlocked.Read(ref Errors),
             Detections = Interlocked.Read(ref Detections),
+            Suspicious = Interlocked.Read(ref Suspicious),
             CurrentPath = CurrentPath,
         };
     }

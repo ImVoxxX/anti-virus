@@ -2,19 +2,29 @@ using System.Security.Cryptography;
 
 namespace PersonalAV.Core.Scanning;
 
-/// <summary>Scans one file: SHA-256 against the blocklist, then YARA over the same bytes.</summary>
+/// <summary>
+/// Scans one file: SHA-256 against the blocklist, then YARA over the same bytes, then (for executables that neither
+/// matched) the PE heuristics, which can only make a file suspicious, never detected.
+/// </summary>
 public sealed class ScanEngine
 {
     public const long DefaultMaxFileSize = 100L * 1024 * 1024;
+    public const string HeuristicEngine = "heuristic";
+    public const string HeuristicThreatName = "Heuristic.Suspicious";
 
     private readonly AvDatabase _db;
     private readonly YaraRuleSet _yara;
+    private readonly HeuristicOptions _heuristics;
+    private readonly UserWritableLocations _writable;
 
-    public ScanEngine(AvDatabase db, YaraRuleSet yara, long maxFileSize = DefaultMaxFileSize)
+    public ScanEngine(AvDatabase db, YaraRuleSet yara, long maxFileSize = DefaultMaxFileSize,
+        HeuristicOptions? heuristics = null, UserWritableLocations? writableLocations = null)
     {
         _db = db;
         _yara = yara;
         MaxFileSize = maxFileSize;
+        _heuristics = heuristics ?? new HeuristicOptions();
+        _writable = writableLocations ?? UserWritableLocations.ForThisMachine();
     }
 
     public long MaxFileSize { get; }
@@ -60,7 +70,30 @@ public sealed class ScanEngine
             return new FileVerdict(path, VerdictKind.Error, sha256, Reason: "yara: " + ex.Message);
         }
 
-        return new FileVerdict(path, VerdictKind.Clean, sha256);
+        return Heuristics(path, data, sha256) ?? new FileVerdict(path, VerdictKind.Clean, sha256);
+    }
+
+    /// <summary>
+    /// Suspicious verdict for an executable that scores at or over the threshold, unless the user trusted it or it
+    /// carries a trusted signature (checked last, because it is slow). Null when there is nothing to report.
+    /// </summary>
+    private FileVerdict? Heuristics(string path, byte[] data, string sha256)
+    {
+        if (!_heuristics.Enabled)
+        {
+            return null;
+        }
+        var result = PeHeuristics.Analyze(data, path, _writable);
+        if (result is null || result.Score < _heuristics.Threshold || _db.IsTrusted(sha256))
+        {
+            return null;
+        }
+        var signer = SignatureCheck.TrustedSigner(path);
+        return signer is null
+            ? new FileVerdict(path, VerdictKind.Suspicious, sha256, HeuristicThreatName, HeuristicEngine,
+                Score: result.Score, Details: result.Details)
+            : new FileVerdict(path, VerdictKind.Clean, sha256, HeuristicThreatName, HeuristicEngine,
+                $"heuristic score {result.Score} ignored: {signer}", result.Score, result.Details);
     }
 
     /// <summary>

@@ -35,12 +35,19 @@ public static class Commands
     public const string GetEngineInfo = "GetEngineInfo";
     public const string CheckUpdates = "CheckUpdates";
     public const string GetUpdateStatus = "GetUpdateStatus";
+    public const string QuarantineDetection = "QuarantineDetection";
+    public const string TrustDetection = "TrustDetection";
+    public const string ListTrusted = "ListTrusted";
+    public const string Untrust = "Untrust";
 }
 
 /// <param name="Command">One of <see cref="Commands"/>.</param>
 /// <param name="Kind">StartScan: quick, full or path.</param>
 /// <param name="Path">StartScan (path kind) and ImportHashes: a file or folder.</param>
-/// <param name="Id">Restore and Delete: a quarantine entry id.</param>
+/// <param name="Id">
+/// Restore and Delete: a quarantine entry id. QuarantineDetection and TrustDetection: a detection id.
+/// Untrust: a SHA-256.
+/// </param>
 /// <param name="Limit">ListDetections: maximum rows.</param>
 /// <param name="Overwrite">Restore: replace a file already at the original path.</param>
 public sealed record PipeRequest(

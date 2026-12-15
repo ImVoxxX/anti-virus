@@ -10,7 +10,11 @@ const string Usage = """
       pav scan <path> [--wait]           Scan a file or folder
       pav cancel                         Cancel the running scan
       pav status                         Show scan progress or the last result
-      pav detections [limit]             List recent detections
+      pav detections [limit]             List recent detections and suspicious files
+      pav quarantine-file <detection-id> Quarantine a suspicious file
+      pav trust <detection-id>           Trust a suspicious file, so heuristics stop reporting it
+      pav trusted                        List trusted files
+      pav untrust <sha256>               Remove a file from the trusted list
       pav quarantine                     List quarantined files
       pav restore <id> [--overwrite]     Restore a quarantined file to its original path
       pav delete <id>                    Permanently delete a quarantined file
@@ -20,6 +24,9 @@ const string Usage = """
       pav install-update                 Install a downloaded PersonalAV update (opens the installer)
       pav info                           Show the version, engine statistics and update status
       pav testfile <path>                Write a harmless file that the bundled test rule detects
+
+    scan --wait exits with 0 when the scan found nothing, 3 when it detected (and quarantined) threats,
+    and 4 when it found only suspicious files, which are reported but not quarantined.
     """;
 
 if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
@@ -72,12 +79,61 @@ try
             }
             foreach (var d in rows)
             {
-                Console.WriteLine($"{d.DetectedAt.ToLocalTime():yyyy-MM-dd HH:mm}  {d.ThreatName}  [{d.Engine}]  {d.Action}" +
+                Console.WriteLine($"#{d.Id}  {d.DetectedAt.ToLocalTime():yyyy-MM-dd HH:mm}  {d.ThreatName}  [{d.Engine}]  {d.Action}" +
+                                  (d.Score is null ? "" : $"  score {d.Score}") +
                                   (d.QuarantineId is null ? "" : $" ({d.QuarantineId})"));
-                Console.WriteLine($"    {d.Path}" + (d.Error is null ? "" : $"\n    error: {d.Error}"));
+                Console.WriteLine($"    {d.Path}");
+                if (d.Details is not null)
+                {
+                    Console.WriteLine($"    why: {d.Details}");
+                }
+                if (d.Error is not null)
+                {
+                    Console.WriteLine($"    error: {d.Error}");
+                }
+            }
+            if (rows.Any(d => d.Action == DetectionAction.Suspicious))
+            {
+                Console.WriteLine();
+                Console.WriteLine("Suspicious files are not quarantined. Review each one, then run");
+                Console.WriteLine("\"pav quarantine-file <#id>\" or, if you know it is safe, \"pav trust <#id>\".");
             }
             return 0;
         }
+        case "quarantine-file":
+        {
+            var id = Arg(1) ?? throw new UsageException("quarantine-file needs a detection id");
+            var entry = Check(await Send(new PipeRequest(Commands.QuarantineDetection, Id: id))).DataAs<QuarantineEntry>()!;
+            Console.WriteLine($"Quarantined {entry.OriginalPath} as {entry.Id}.");
+            return 0;
+        }
+        case "trust":
+        {
+            var id = Arg(1) ?? throw new UsageException("trust needs a detection id");
+            var trusted = Check(await Send(new PipeRequest(Commands.TrustDetection, Id: id))).DataAs<TrustedFile>()!;
+            Console.WriteLine($"Trusted {trusted.Path} ({trusted.Sha256}). Heuristics will no longer report it.");
+            Console.WriteLine("Hash and YARA detections still apply.");
+            return 0;
+        }
+        case "trusted":
+        {
+            var rows = Check(await Send(new PipeRequest(Commands.ListTrusted))).DataAs<List<TrustedFile>>()!;
+            if (rows.Count == 0)
+            {
+                Console.WriteLine("No trusted files.");
+            }
+            foreach (var t in rows)
+            {
+                Console.WriteLine($"{t.Sha256}  {t.AddedAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+                Console.WriteLine($"    {t.Path}");
+            }
+            return 0;
+        }
+        case "untrust":
+            Check(await Send(new PipeRequest(Commands.Untrust, Id: Arg(1) ?? throw new UsageException("untrust needs a SHA-256"))));
+            Console.WriteLine("Removed from the trusted list; the next scan scores the file again.");
+            return 0;
+
         case "quarantine":
         {
             var rows = Check(await Send(new PipeRequest(Commands.ListQuarantine))).DataAs<List<QuarantineEntry>>()!;
@@ -207,7 +263,7 @@ static async Task<int> WaitForScan()
         }
         if (!Console.IsOutputRedirected)
         {
-            var line = $"{status.FilesScanned:N0} scanned, {status.Detections} detections  {Shorten(status.CurrentPath, 70)}";
+            var line = $"{status.FilesScanned:N0} scanned, {status.Detections} detections, {status.Suspicious} suspicious  {Shorten(status.CurrentPath, 60)}";
             Console.Write("\r" + line.PadRight(lastLine));
             lastLine = line.Length;
         }
@@ -218,7 +274,10 @@ static async Task<int> WaitForScan()
         Console.WriteLine();
     }
     PrintStatus(status);
-    return status.State == ScanState.Completed ? (status.Detections > 0 ? 3 : 0) : 1;
+    return status.State != ScanState.Completed ? 1
+        : status.Detections > 0 ? 3
+        : status.Suspicious > 0 ? 4
+        : 0;
 }
 
 static void PrintStatus(ScanStatus s)
@@ -229,7 +288,11 @@ static void PrintStatus(ScanStatus s)
         return;
     }
     Console.WriteLine($"Scan {s.ScanId} ({s.Kind} {s.Target}): {s.State}");
-    Console.WriteLine($"  scanned {s.FilesScanned:N0}, skipped {s.FilesSkipped:N0}, errors {s.Errors:N0}, detections {s.Detections}");
+    Console.WriteLine($"  scanned {s.FilesScanned:N0}, skipped {s.FilesSkipped:N0}, errors {s.Errors:N0}, detections {s.Detections}, suspicious {s.Suspicious}");
+    if (s.Suspicious > 0)
+    {
+        Console.WriteLine("  suspicious files were not quarantined; review them with \"pav detections\"");
+    }
     if (s.StartedAt is { } started)
     {
         var end = s.FinishedAt ?? DateTimeOffset.UtcNow;

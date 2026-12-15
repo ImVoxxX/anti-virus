@@ -64,7 +64,7 @@ public static class ScanTargets
         return result;
     }
 
-    private static IEnumerable<(string Sid, string Path)> UserProfiles()
+    internal static IEnumerable<(string Sid, string Path)> UserProfiles()
     {
         using var list = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList");
         if (list is null)

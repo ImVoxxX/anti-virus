@@ -15,10 +15,12 @@ public sealed class CommandDispatcher
     private readonly YaraRuleSet _yara;
     private readonly AppPaths _paths;
     private readonly DefinitionUpdater? _updates;
+    private readonly DetectionActions _actions;
     private readonly ILogger _logger;
 
     public CommandDispatcher(ScanCoordinator scans, QuarantineStore quarantine, AvDatabase db, YaraRuleSet yara,
-        AppPaths paths, DefinitionUpdater? updates = null, ILogger<CommandDispatcher>? logger = null)
+        AppPaths paths, DefinitionUpdater? updates = null, DetectionActions? actions = null,
+        ILogger<CommandDispatcher>? logger = null)
     {
         _scans = scans;
         _quarantine = quarantine;
@@ -26,6 +28,7 @@ public sealed class CommandDispatcher
         _yara = yara;
         _paths = paths;
         _updates = updates;
+        _actions = actions ?? new DetectionActions(db, quarantine);
         _logger = logger ?? NullLogger<CommandDispatcher>.Instance;
     }
 
@@ -52,6 +55,12 @@ public sealed class CommandDispatcher
                 Commands.GetEngineInfo => PipeResponse.Success(EngineInfo()),
                 Commands.CheckUpdates => CheckUpdates(),
                 Commands.GetUpdateStatus => PipeResponse.Success(Updater().GetStatus()),
+                Commands.QuarantineDetection => PipeResponse.Success(_actions.QuarantineDetection(RequireDetectionId(request))),
+                Commands.TrustDetection => PipeResponse.Success(_actions.TrustDetection(RequireDetectionId(request))),
+                Commands.ListTrusted => PipeResponse.Success(_db.ListTrusted()),
+                Commands.Untrust => _actions.Untrust(RequireId(request))
+                    ? PipeResponse.Success()
+                    : PipeResponse.Failure($"{request.Id} is not on the trusted list"),
                 _ => PipeResponse.Failure($"unknown command '{request.Command}'"),
             };
         }
@@ -103,4 +112,10 @@ public sealed class CommandDispatcher
 
     private static string RequireId(PipeRequest request) =>
         string.IsNullOrWhiteSpace(request.Id) ? throw new ArgumentException("an id is required") : request.Id;
+
+    /// <summary>Detection ids are numbers; "#12", as the CLI prints them, is accepted too.</summary>
+    private static long RequireDetectionId(PipeRequest request) =>
+        long.TryParse(RequireId(request).TrimStart('#'), out var id)
+            ? id
+            : throw new ArgumentException($"'{request.Id}' is not a detection id");
 }

@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace PersonalAV.Core;
 
-/// <summary>SQLite store for the hash blocklist, detection history and quarantine index.</summary>
+/// <summary>SQLite store for the hash blocklist, detection history, trusted files and quarantine index.</summary>
 public sealed class AvDatabase
 {
     /// <summary>SHA-256 of the standard 68-byte EICAR test file, seeded so a fresh install detects it by hash too.</summary>
@@ -57,7 +57,15 @@ public sealed class AvDatabase
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS trusted_files (
+                sha256   TEXT PRIMARY KEY,
+                path     TEXT,
+                added_at TEXT NOT NULL
+            ) WITHOUT ROWID;
             """);
+        // Columns added after 1.2.0; databases created by earlier versions get them here.
+        AddColumnIfMissing(conn, "detections", "score", "INTEGER");
+        AddColumnIfMissing(conn, "detections", "details", "TEXT");
         ImportHashes(new[] { (EicarSha256, (string?)"EICAR-Test-File") }, "builtin");
     }
 
@@ -133,15 +141,67 @@ public sealed class AvDatabase
         cmd.ExecuteNonQuery();
     }
 
+    // ---- trusted files (heuristic verdicts the user marked as safe) ----
+
+    public bool IsTrusted(string sha256)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM trusted_files WHERE sha256 = $sha";
+        cmd.Parameters.AddWithValue("$sha", sha256.ToLowerInvariant());
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    /// <summary>Adds a hash to the trusted list; trusting it again only updates the path.</summary>
+    public void AddTrusted(string sha256, string? path)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO trusted_files (sha256, path, added_at) VALUES ($sha, $path, $now)
+            ON CONFLICT(sha256) DO UPDATE SET path = excluded.path
+            """;
+        cmd.Parameters.AddWithValue("$sha", sha256.ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$path", (object?)path ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", Now());
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool RemoveTrusted(string sha256)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM trusted_files WHERE sha256 = $sha";
+        cmd.Parameters.AddWithValue("$sha", sha256.ToLowerInvariant());
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public IReadOnlyList<TrustedFile> ListTrusted()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT sha256, path, added_at FROM trusted_files ORDER BY added_at DESC";
+        using var r = cmd.ExecuteReader();
+        var list = new List<TrustedFile>();
+        while (r.Read())
+        {
+            list.Add(new TrustedFile(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), Parse(r.GetString(2))));
+        }
+        return list;
+    }
+
     // ---- detections ----
+
+    private const string DetectionColumns =
+        "id, scan_id, path, sha256, threat_name, engine, detected_at, action, quarantine_id, error, score, details";
 
     public long AddDetection(DetectionRecord d)
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO detections (scan_id, path, sha256, threat_name, engine, detected_at, action, quarantine_id, error)
-            VALUES ($scan, $path, $sha, $name, $engine, $at, $action, $qid, $error);
+            INSERT INTO detections (scan_id, path, sha256, threat_name, engine, detected_at, action, quarantine_id, error, score, details)
+            VALUES ($scan, $path, $sha, $name, $engine, $at, $action, $qid, $error, $score, $details);
             SELECT last_insert_rowid();
             """;
         cmd.Parameters.AddWithValue("$scan", (object?)d.ScanId ?? DBNull.Value);
@@ -153,6 +213,8 @@ public sealed class AvDatabase
         cmd.Parameters.AddWithValue("$action", d.Action.ToString());
         cmd.Parameters.AddWithValue("$qid", (object?)d.QuarantineId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$error", (object?)d.Error ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$score", (object?)d.Score ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$details", (object?)d.Details ?? DBNull.Value);
         return (long)cmd.ExecuteScalar()!;
     }
 
@@ -160,11 +222,35 @@ public sealed class AvDatabase
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, scan_id, path, sha256, threat_name, engine, detected_at, action, quarantine_id, error
-            FROM detections ORDER BY id DESC LIMIT $limit
-            """;
+        cmd.CommandText = $"SELECT {DetectionColumns} FROM detections ORDER BY id DESC LIMIT $limit";
         cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 10_000));
+        return ReadDetections(cmd);
+    }
+
+    public DetectionRecord? GetDetection(long id)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT {DetectionColumns} FROM detections WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        return ReadDetections(cmd).FirstOrDefault();
+    }
+
+    /// <summary>Records what happened to a detection after the scan, such as a manual quarantine.</summary>
+    public void UpdateDetectionAction(long id, DetectionAction action, string? quarantineId = null, string? error = null)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE detections SET action = $action, quarantine_id = $qid, error = $error WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$action", action.ToString());
+        cmd.Parameters.AddWithValue("$qid", (object?)quarantineId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static List<DetectionRecord> ReadDetections(SqliteCommand cmd)
+    {
         using var r = cmd.ExecuteReader();
         var list = new List<DetectionRecord>();
         while (r.Read())
@@ -181,6 +267,8 @@ public sealed class AvDatabase
                 Action = Enum.Parse<DetectionAction>(r.GetString(7)),
                 QuarantineId = r.IsDBNull(8) ? null : r.GetString(8),
                 Error = r.IsDBNull(9) ? null : r.GetString(9),
+                Score = r.IsDBNull(10) ? null : r.GetInt32(10),
+                Details = r.IsDBNull(11) ? null : r.GetString(11),
             });
         }
         return list;
@@ -258,6 +346,21 @@ public sealed class AvDatabase
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Schema upgrade for an existing table. Names are constants from this class, never user input.</summary>
+    private static void AddColumnIfMissing(SqliteConnection conn, string table, string column, string type)
+    {
+        using (var info = conn.CreateCommand())
+        {
+            info.CommandText = $"SELECT 1 FROM pragma_table_info('{table}') WHERE name = $column";
+            info.Parameters.AddWithValue("$column", column);
+            if (info.ExecuteScalar() is not null)
+            {
+                return;
+            }
+        }
+        Execute(conn, $"ALTER TABLE {table} ADD COLUMN {column} {type}");
     }
 
     private static string Now() => Format(DateTimeOffset.UtcNow);

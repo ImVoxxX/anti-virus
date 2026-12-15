@@ -71,19 +71,25 @@ public partial class MainWindow : Window
         switch (s.State)
         {
             case ScanState.Running:
-                SetBand(Busy, $"{kind} scan in progress...", s.Detections == 0
+                SetBand(Busy, $"{kind} scan in progress...", (s.Detections == 0
                     ? "No threats found so far."
-                    : $"{s.Detections} threat(s) found so far and quarantined.");
+                    : $"{s.Detections} threat(s) found so far and quarantined.")
+                    + (s.Suspicious == 0 ? "" : $" {s.Suspicious} suspicious file(s) to review."));
                 break;
             case ScanState.Idle when s.ScanId is null:
                 SetBand(Attention, "No scan yet", "Run a Quick scan to check the places malware usually hides.");
                 break;
-            case ScanState.Completed when s.Detections == 0:
+            case ScanState.Completed when s.Detections == 0 && s.Suspicious == 0:
                 SetBand(Good, "No threats found", $"{kind} scan finished{finished}.");
+                break;
+            case ScanState.Completed when s.Detections == 0:
+                SetBand(Attention, $"{s.Suspicious} suspicious file(s) to review",
+                    $"{kind} scan finished{finished}. Nothing was quarantined; see Scan results to quarantine or trust them.");
                 break;
             case ScanState.Completed:
                 SetBand(Bad, $"{s.Detections} threat(s) found",
-                    $"{kind} scan finished{finished}. Detected files were quarantined; see Scan results.");
+                    $"{kind} scan finished{finished}. Detected files were quarantined; see Scan results."
+                    + (s.Suspicious == 0 ? "" : $" {s.Suspicious} suspicious file(s) also need review."));
                 break;
             case ScanState.Cancelled:
                 SetBand(Attention, "Scan cancelled", $"{kind} scan was cancelled{finished}.");
@@ -98,7 +104,7 @@ public partial class MainWindow : Window
 
         CountsText.Text = s.ScanId is null
             ? ""
-            : $"{s.FilesScanned:N0} scanned  ·  {s.FilesSkipped:N0} skipped  ·  {s.Errors:N0} errors  ·  {s.Detections} detections";
+            : $"{s.FilesScanned:N0} scanned  ·  {s.FilesSkipped:N0} skipped  ·  {s.Errors:N0} errors  ·  {s.Detections} detections  ·  {s.Suspicious} suspicious";
         CurrentText.Text = running ? s.CurrentPath ?? "" : s.Target ?? "";
     }
 

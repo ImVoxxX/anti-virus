@@ -79,6 +79,40 @@ public sealed class PipeProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Suspicious_file_is_reported_then_trusted_over_the_pipe()
+    {
+        var packed = new PeBuilder()
+            .Section("UPX1", PeBuilder.RandomBytes(), PeBuilder.Code)
+            .Import("kernel32.dll", "LoadLibraryA", "GetProcAddress")
+            .Build();
+        var path = Path.Combine(_env.Writable, "setup.exe");
+        File.WriteAllBytes(path, packed);
+
+        Assert.True((await Send(new PipeRequest(Commands.StartScan, ScanKind.Path, _env.Work))).Ok);
+        ScanStatus status;
+        do
+        {
+            await Task.Delay(50);
+            status = (await Send(new PipeRequest(Commands.GetStatus))).DataAs<ScanStatus>()!;
+        } while (status.State == ScanState.Running);
+
+        Assert.Equal((0L, 1L), (status.Detections, status.Suspicious));
+        var detection = Assert.Single((await Send(new PipeRequest(Commands.ListDetections))).DataAs<List<DetectionRecord>>()!);
+        Assert.Equal(DetectionAction.Suspicious, detection.Action);
+        Assert.True(File.Exists(path));
+
+        var trust = await Send(new PipeRequest(Commands.TrustDetection, Id: "#" + detection.Id));
+        Assert.True(trust.Ok, trust.Error);
+        var trusted = Assert.Single((await Send(new PipeRequest(Commands.ListTrusted))).DataAs<List<TrustedFile>>()!);
+        Assert.Equal(detection.Sha256, trusted.Sha256);
+        Assert.False((await Send(new PipeRequest(Commands.QuarantineDetection, Id: detection.Id.ToString()))).Ok);
+        Assert.Contains("not a detection id", (await Send(new PipeRequest(Commands.TrustDetection, Id: "abc"))).Error);
+
+        Assert.True((await Send(new PipeRequest(Commands.Untrust, Id: trusted.Sha256))).Ok);
+        Assert.False((await Send(new PipeRequest(Commands.Untrust, Id: trusted.Sha256))).Ok);
+    }
+
+    [Fact]
     public async Task Several_requests_share_one_connection()
     {
         await using var client = new PipeClient(_pipeName);

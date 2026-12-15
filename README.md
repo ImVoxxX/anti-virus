@@ -2,14 +2,14 @@
 
 A personal, user-mode antivirus for Windows 10/11 x64 that runs alongside Microsoft Defender.
 This is **Part 1, the minimum working antivirus**: on-demand scanning, detection by SHA-256 blocklist
-and YARA rules, encrypted quarantine with restore, a Windows service, a CLI and a tray app.
+and YARA rules, heuristics that flag suspicious executables for review, encrypted quarantine with restore, a Windows service, a CLI and a tray app.
 There is no real-time protection yet.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/PersonalAV.Core` | Engine: file enumerator, hash and YARA detection, quarantine, scan coordinator, SQLite store, pipe protocol |
+| `src/PersonalAV.Core` | Engine: file enumerator, hash and YARA detection, PE heuristics, quarantine, scan coordinator, SQLite store, pipe protocol |
 | `src/PersonalAV.Service` | Windows Service (LocalSystem) that owns the engine and serves the control pipe |
 | `src/PersonalAV.Cli` | `pav.exe`, a thin client over the pipe |
 | `src/PersonalAV.Tray` | WPF tray app with a dashboard window: status, Quick/Full/folder scans with progress, hash import, rule reload, Results, Quarantine |
@@ -83,7 +83,11 @@ Launching `PersonalAV.Tray.exe` again brings the existing dashboard forward.
 $pav = "$env:ProgramFiles\PersonalAV\Cli\pav.exe"
 & $pav scan quick --wait          # or: scan full, scan C:\some\folder
 & $pav status
-& $pav detections
+& $pav detections                 # detections and suspicious files, with their #id
+& $pav quarantine-file <#id>      # quarantine a suspicious file
+& $pav trust <#id>                # trust a suspicious file; heuristics stop reporting it
+& $pav trusted                    # list trusted files
+& $pav untrust <sha256>
 & $pav quarantine
 & $pav restore <id>               # --overwrite to replace a file now at that path
 & $pav delete <id>
@@ -105,6 +109,41 @@ $pav = "$env:ProgramFiles\PersonalAV\Cli\pav.exe"
 - A hash or YARA match on a file with a valid, trusted Authenticode signature (embedded or through a Windows
   catalog) is not a detection: it is logged as "Not quarantining ..." in the service log instead. Hash feeds
   contain genuine Windows files, and quarantining those breaks the system.
+
+### Heuristics
+
+Executables (PE files) that no hash or rule matched are scored from 0 to 100 on traits common in malware:
+
+| Trait | Points |
+| --- | --- |
+| Packed or encrypted code: a code section with entropy of 7.2 bits/byte or more (other sections: 20; resources don't count) | 30 |
+| Imports used for process injection (two or more of `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`, ...) | 30 |
+| Keylogging imports (`GetAsyncKeyState` with `SetWindowsHookEx` or `GetForegroundWindow`) | 15 |
+| A native program with no imports, or only a `LoadLibrary`/`GetProcAddress` stub | 20 |
+| A disguised extension: a program named `.pdf`, `.jpg`, `.txt`..., or a double extension like `invoice.pdf.exe` | 35 |
+| No extension (20), or `.tmp`/`.old`/`.bak` (10) | 10-20 |
+| In a user-writable folder: a user profile (including Public), `C:\ProgramData` or `C:\Windows\Temp` | 15 |
+
+Imports count for at most 40 points. A file scoring 50 or more is **suspicious**. A suspicious file is never
+quarantined automatically: it is recorded (`pav detections`, **Scan results**) with its score and the reasons, and
+you decide. Quarantine it (`pav quarantine-file <#id>`, or **Quarantine** in Scan results) or, if you know it is safe,
+trust it (`pav trust <#id>`, or **Trust**). Trusting stops the heuristics from reporting that exact file (by
+SHA-256); hash and YARA detections still apply. `pav untrust <sha256>` reverses it. Files with a valid, trusted
+Authenticode signature are never reported as suspicious ("Not flagging ..." in the service log).
+
+`pav scan ... --wait` exits with 3 when it detected threats, and 4 when it found only suspicious files.
+
+To change the threshold, or turn heuristics off, add this to `%ProgramData%\PersonalAV\settings.json` and restart
+the service:
+
+```json
+{
+  "Heuristics": {
+    "Enabled": true,
+    "Threshold": 50
+  }
+}
+```
 
 ### Seeding the hash blocklist
 
@@ -193,4 +232,4 @@ bundled harmless marker:
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Third-party components (YARA via libyara.NET, Serilog, WiX, the .NET libraries) keep their own licenses.
+MIT. See [LICENSE](LICENSE). Third-party components (YARA via libyara.NET, PeNet, Serilog, WiX, the .NET libraries) keep their own licenses.

@@ -34,9 +34,12 @@ try
         return db;
     });
     builder.Services.AddSingleton<YaraRuleSet>();
-    builder.Services.AddSingleton(sp => new ScanEngine(sp.GetRequiredService<AvDatabase>(), sp.GetRequiredService<YaraRuleSet>()));
+    var heuristicOptions = builder.Configuration.GetSection("Heuristics").Get<HeuristicOptions>() ?? new HeuristicOptions();
+    builder.Services.AddSingleton(sp => new ScanEngine(sp.GetRequiredService<AvDatabase>(), sp.GetRequiredService<YaraRuleSet>(),
+        heuristics: heuristicOptions, writableLocations: UserWritableLocations.ForThisMachine()));
     builder.Services.AddSingleton<QuarantineStore>();
     builder.Services.AddSingleton<ScanCoordinator>();
+    builder.Services.AddSingleton<DetectionActions>();
     var updateOptions = builder.Configuration.GetSection("Updates").Get<UpdateOptions>() ?? new UpdateOptions();
     builder.Services.AddSingleton(updateOptions);
     builder.Services.AddSingleton(_ =>

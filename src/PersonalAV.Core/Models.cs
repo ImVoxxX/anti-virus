@@ -20,6 +20,8 @@ public enum VerdictKind
 {
     Clean,
     Detected,
+    /// <summary>Heuristics scored the file over the threshold. Reported for review, never quarantined automatically.</summary>
+    Suspicious,
     Skipped,
     Error,
 }
@@ -28,6 +30,10 @@ public enum DetectionAction
 {
     Quarantined,
     QuarantineFailed,
+    /// <summary>A heuristic verdict waiting for the user: quarantine the file or trust it.</summary>
+    Suspicious,
+    /// <summary>The user marked a suspicious file as safe; its SHA-256 is on the trusted list.</summary>
+    Trusted,
 }
 
 /// <summary>Result of scanning a single file.</summary>
@@ -37,7 +43,9 @@ public sealed record FileVerdict(
     string? Sha256 = null,
     string? ThreatName = null,
     string? Engine = null,
-    string? Reason = null)
+    string? Reason = null,
+    int? Score = null,
+    string? Details = null)
 {
     public static FileVerdict Skipped(string path, string reason) => new(path, VerdictKind.Skipped, Reason: reason);
     public static FileVerdict Failed(string path, string reason) => new(path, VerdictKind.Error, Reason: reason);
@@ -56,6 +64,8 @@ public sealed record ScanStatus
     public long FilesSkipped { get; init; }
     public long Errors { get; init; }
     public long Detections { get; init; }
+    /// <summary>Files the heuristics flagged; they are reported, not quarantined.</summary>
+    public long Suspicious { get; init; }
     public string? CurrentPath { get; init; }
     public string? Message { get; init; }
 }
@@ -72,7 +82,14 @@ public sealed record DetectionRecord
     public DetectionAction Action { get; init; }
     public string? QuarantineId { get; init; }
     public string? Error { get; init; }
+    /// <summary>Heuristic score (0-100); null for hash and YARA detections.</summary>
+    public int? Score { get; init; }
+    /// <summary>Why the heuristics flagged the file, e.g. ".text entropy 7.81; in user-writable folder".</summary>
+    public string? Details { get; init; }
 }
+
+/// <summary>A file the user trusted after a heuristic verdict; heuristics skip files with this SHA-256.</summary>
+public sealed record TrustedFile(string Sha256, string? Path, DateTimeOffset AddedAt);
 
 public sealed record QuarantineEntry
 {

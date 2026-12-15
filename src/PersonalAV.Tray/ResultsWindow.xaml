@@ -15,11 +15,22 @@
             </StackPanel>
             <TextBlock Text="Recent detections" FontWeight="SemiBold" Margin="0,0,0,4" />
         </StackPanel>
-        <DataGrid x:Name="Detections">
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <TextBlock x:Name="DetailsText" TextWrapping="Wrap" Foreground="Gray" Margin="0,0,0,8" />
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="QuarantineButton" Content="Quarantine" Click="Quarantine_Click" IsEnabled="False"
+                        ToolTip="Move the selected suspicious file into quarantine" />
+                <Button x:Name="TrustButton" Content="Trust" Click="Trust_Click" IsEnabled="False"
+                        ToolTip="Mark the selected suspicious file as safe; heuristics stop reporting it" />
+                <TextBlock x:Name="ActionText" VerticalAlignment="Center" Foreground="Gray" />
+            </StackPanel>
+        </StackPanel>
+        <DataGrid x:Name="Detections" SelectionChanged="Detections_SelectionChanged">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="When" Binding="{Binding DetectedAt, StringFormat=yyyy-MM-dd HH:mm}" Width="120" />
-                <DataGridTextColumn Header="Threat" Binding="{Binding ThreatName}" Width="200" />
-                <DataGridTextColumn Header="Engine" Binding="{Binding Engine}" Width="60" />
+                <DataGridTextColumn Header="Threat" Binding="{Binding ThreatName}" Width="170" />
+                <DataGridTextColumn Header="Engine" Binding="{Binding Engine}" Width="70" />
+                <DataGridTextColumn Header="Score" Binding="{Binding Score}" Width="50" />
                 <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="110" />
                 <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*" />
             </DataGrid.Columns>
