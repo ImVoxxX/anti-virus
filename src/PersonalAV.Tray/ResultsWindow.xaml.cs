@@ -79,6 +79,8 @@ public partial class ResultsWindow : Window
         DetailsText.Text = d switch
         {
             null => "",
+            // Hash and YARA detections carry no score; their details are a note, such as the file's signer.
+            { Details: { } details, Score: null } => "Note: " + details,
             { Details: { } details } => $"Why it was flagged (score {d.Score}): {details}"
                 + (reviewable ? "\nSuspicious files are not quarantined automatically. Quarantine it, or trust it if you know it is safe." : ""),
             { Error: { } error } => "Error: " + error,

@@ -244,7 +244,15 @@ public sealed class ScanCoordinator
 
     private void HandleDetection(Job job, FileVerdict verdict)
     {
-        _logger.LogWarning("Detected {Threat} ({Engine}) in {Path}", verdict.ThreatName, verdict.Engine, verdict.Path);
+        if (verdict.Reason is null)
+        {
+            _logger.LogWarning("Detected {Threat} ({Engine}) in {Path}", verdict.ThreatName, verdict.Engine, verdict.Path);
+        }
+        else
+        {
+            _logger.LogWarning("Detected {Threat} ({Engine}) in {Path}: {Reason}", verdict.ThreatName, verdict.Engine,
+                verdict.Path, verdict.Reason);
+        }
         var record = new DetectionRecord
         {
             ScanId = job.Id,
@@ -253,6 +261,7 @@ public sealed class ScanCoordinator
             ThreatName = verdict.ThreatName!,
             Engine = verdict.Engine!,
             DetectedAt = DateTimeOffset.UtcNow,
+            Details = verdict.Reason,
         };
         try
         {

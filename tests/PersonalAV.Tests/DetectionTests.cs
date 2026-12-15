@@ -116,6 +116,61 @@ public sealed class DetectionTests : IDisposable
         Assert.Null(SignatureCheck.TrustedSigner(tampered));
     }
 
+    [Theory]
+    [InlineData(@"%SystemRoot%\System32\where.exe")]
+    [InlineData(@"%ProgramFiles%\dotnet\dotnet.exe")]
+    public void Windows_and_Microsoft_files_are_recognised_as_signed_by_Microsoft(string signedFile)
+    {
+        var signature = SignatureCheck.Check(Environment.ExpandEnvironmentVariables(signedFile));
+
+        Assert.NotNull(signature);
+        Assert.True(signature.IsMicrosoft);
+    }
+
+    [Fact]
+    public void Blocklisted_hash_on_a_third_party_signed_file_is_detected()
+    {
+        var engine = new ScanEngine(_env.Db, _env.Yara, 1024 * 1024, null, _env.WritableLocations,
+            _ => new TrustedSignature("signed by CN=Some Vendor", IsMicrosoft: false));
+        var path = _env.WriteFile("vendor.exe", "signed, but not by Microsoft");
+        var sha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+        _env.Db.ImportHashes(new[] { (sha, (string?)"Test.Hash") }, "test");
+
+        var verdict = engine.ScanFile(path);
+
+        Assert.Equal(VerdictKind.Detected, verdict.Kind);
+        Assert.Equal("Test.Hash", verdict.ThreatName);
+        Assert.Contains("CN=Some Vendor", verdict.Reason);
+    }
+
+    [Fact]
+    public void Yara_match_on_a_third_party_signed_file_is_detected()
+    {
+        _env.LoadMarkerRule();
+        var engine = new ScanEngine(_env.Db, _env.Yara, 1024 * 1024, null, _env.WritableLocations,
+            _ => new TrustedSignature("signed by CN=Some Vendor", IsMicrosoft: false));
+        var path = _env.WriteFile("vendor.txt", TestMarker.Value);
+
+        var verdict = engine.ScanFile(path);
+
+        Assert.Equal(VerdictKind.Detected, verdict.Kind);
+        Assert.Equal("yara", verdict.Engine);
+    }
+
+    [Theory]
+    [InlineData("CN=Some Vendor, O=Some Vendor")]
+    // Names Microsoft gives the certificates it signs other companies' drivers and apps with.
+    [InlineData("CN=Microsoft Windows Hardware Compatibility Publisher, O=Microsoft Corporation")]
+    [InlineData("CN=Microsoft Windows Third Party Component CA 2012, O=Microsoft Corporation")]
+    public void Certificates_not_chaining_to_Microsoft_or_used_for_third_parties_are_not_Microsoft(string subject)
+    {
+        using var key = ECDsa.Create();
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(subject, key, HashAlgorithmName.SHA256);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+        Assert.False(SignatureCheck.IsMicrosoftSigner(certificate));
+    }
+
     [Fact]
     public void Eicar_hash_is_seeded()
     {

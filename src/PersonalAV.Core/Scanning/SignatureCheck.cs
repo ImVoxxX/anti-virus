@@ -4,13 +4,32 @@ using Microsoft.Win32.SafeHandles;
 
 namespace PersonalAV.Core.Scanning;
 
+/// <summary>A valid, trusted signature on a file, as found by <see cref="SignatureCheck.Check"/>.</summary>
+/// <param name="Description">How the file is signed, for logs and verdict reasons ("signed by CN=...", "catalog-signed (...)").</param>
+/// <param name="IsMicrosoft">The signer is Microsoft itself (see <see cref="SignatureCheck.IsMicrosoftSigner"/>).</param>
+public sealed record TrustedSignature(string Description, bool IsMicrosoft);
+
 /// <summary>
 /// Checks whether a file carries a valid Authenticode signature that chains to a trusted root, either embedded
-/// in the file or through a Windows catalog (most Windows system files are catalog-signed only).
-/// Only called for files that matched a hash or rule, so its cost does not matter for clean files.
+/// in the file or through a Windows catalog (most Windows system files are catalog-signed only), and whether
+/// Microsoft itself is the signer.
+/// Only called for files that matched a hash, rule or the heuristics, so its cost does not matter for clean files.
 /// </summary>
 public static class SignatureCheck
 {
+    // Microsoft's code-signing roots, as found in the Windows trusted root store.
+    private static readonly HashSet<string> MicrosoftRootThumbprints = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CDD4EEAE6000AC7F40C3802C171E30148030C072", // Microsoft Root Certificate Authority
+        "A43489159A520F0D93D032CCAF37E7FE20A8B419", // Microsoft Root Authority
+        "3B1EFD3A66EA28B16697394703A72CA340A05BD5", // Microsoft Root Certificate Authority 2010
+        "8F43288AD272F3103B6FB1428485EA3014C0BCFE", // Microsoft Root Certificate Authority 2011
+    };
+
+    // Certificates Microsoft uses to sign other companies' drivers (WHQL and attestation signing) and apps. They chain
+    // to the Microsoft roots, but the code is not Microsoft's, and malicious drivers have been signed this way.
+    private static readonly string[] ThirdPartySignerNames = { "Hardware Compatibility Publisher", "Third Party" };
+
     private static readonly Guid GenericVerifyV2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
     private const uint WTD_UI_NONE = 2;
@@ -25,16 +44,27 @@ public static class SignatureCheck
     private const int CRYPT_E_REVOCATION_OFFLINE = unchecked((int)0x80092013);
 
     /// <summary>Describes the trusted signature on the file, or returns null if it has none.</summary>
-    public static string? TrustedSigner(string path)
+    public static string? TrustedSigner(string path) => Check(path)?.Description;
+
+    /// <summary>The trusted signature on the file, or null if it has none.</summary>
+    public static TrustedSignature? Check(string path)
     {
         try
         {
             if (IsTrusted(VerifyEmbedded(path)))
             {
-                return "signed by " + EmbeddedSubject(path);
+                using var signer = SignerOf(path);
+                return new TrustedSignature("signed by " + (signer?.Subject ?? "a trusted publisher"),
+                    signer is not null && IsMicrosoftSigner(signer));
             }
             var catalog = VerifyCatalog(path);
-            return catalog is not null ? "catalog-signed (" + Path.GetFileName(catalog) + ")" : null;
+            if (catalog is null)
+            {
+                return null;
+            }
+            using var catalogSigner = SignerOf(catalog);
+            return new TrustedSignature("catalog-signed (" + Path.GetFileName(catalog) + ")",
+                catalogSigner is not null && IsMicrosoftSigner(catalogSigner));
         }
         catch (Exception ex) when (FileEnumerator.IsSkippable(ex))
         {
@@ -42,18 +72,51 @@ public static class SignatureCheck
         }
     }
 
-    private static bool IsTrusted(int result) =>
-        result is 0 or CRYPT_E_NO_REVOCATION_CHECK or CRYPT_E_REVOCATION_OFFLINE;
-
-    private static string EmbeddedSubject(string path)
+    /// <summary>
+    /// True when <paramref name="signer"/> chains to one of Microsoft's roots and is not one of the certificates
+    /// Microsoft signs other companies' code with. Anything that cannot be confirmed counts as not Microsoft.
+    /// Revocation is not checked here: WinVerifyTrust already did that for the signature.
+    /// </summary>
+    internal static bool IsMicrosoftSigner(X509Certificate2 signer)
     {
         try
         {
-            return X509Certificate.CreateFromSignedFile(path).Subject;
+            var name = signer.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
+            if (ThirdPartySignerNames.Any(n => name.Contains(n, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+            using var chain = new X509Chain();
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            // Expired signing certificates are normal for timestamped signatures, which WinVerifyTrust has accepted.
+            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.IgnoreNotTimeValid;
+            if (!chain.Build(signer))
+            {
+                return false;
+            }
+            var root = chain.ChainElements[^1].Certificate;
+            return MicrosoftRootThumbprints.Contains(root.Thumbprint);
         }
         catch (System.Security.Cryptography.CryptographicException)
         {
-            return "a trusted publisher";
+            return false;
+        }
+    }
+
+    private static bool IsTrusted(int result) =>
+        result is 0 or CRYPT_E_NO_REVOCATION_CHECK or CRYPT_E_REVOCATION_OFFLINE;
+
+    /// <summary>The signing certificate of a signed file or catalog, or null if it cannot be read.</summary>
+    private static X509Certificate2? SignerOf(string path)
+    {
+        try
+        {
+            using var certificate = X509Certificate.CreateFromSignedFile(path);
+            return new X509Certificate2(certificate);
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            return null;
         }
     }
 

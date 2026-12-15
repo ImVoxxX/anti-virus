@@ -179,6 +179,19 @@ public sealed class HeuristicTests : IDisposable
     }
 
     [Fact]
+    public void Any_trusted_publisher_exempts_a_file_over_the_threshold()
+    {
+        var engine = new ScanEngine(_env.Db, _env.Yara, 1024 * 1024, null, _env.WritableLocations,
+            _ => new TrustedSignature("signed by CN=Some Vendor", IsMicrosoft: false));
+        var path = Write(_env.Writable, "setup.exe", PackedLoader());
+
+        var verdict = engine.ScanFile(path);
+
+        Assert.Equal(VerdictKind.Clean, verdict.Kind);
+        Assert.Contains("CN=Some Vendor", verdict.Reason);
+    }
+
+    [Fact]
     public void Hash_and_yara_detections_win_over_heuristics()
     {
         var path = Write(_env.Writable, "setup.exe", PackedLoader());
