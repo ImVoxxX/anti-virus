@@ -5,6 +5,8 @@ namespace PersonalAV.Core.Scanning;
 /// <summary>
 /// Scans one file: SHA-256 against the blocklist, then YARA over the same bytes, then (for executables that neither
 /// matched) the PE heuristics, which can only make a file suspicious, never detected.
+/// A trusted signature from any publisher stops a heuristic flag; only a Microsoft signature stops a hash or YARA
+/// detection.
 /// </summary>
 public sealed class ScanEngine
 {
@@ -16,15 +18,24 @@ public sealed class ScanEngine
     private readonly YaraRuleSet _yara;
     private readonly HeuristicOptions _heuristics;
     private readonly UserWritableLocations _writable;
+    private readonly Func<string, TrustedSignature?> _signature;
 
     public ScanEngine(AvDatabase db, YaraRuleSet yara, long maxFileSize = DefaultMaxFileSize,
         HeuristicOptions? heuristics = null, UserWritableLocations? writableLocations = null)
+        : this(db, yara, maxFileSize, heuristics, writableLocations, SignatureCheck.Check)
+    {
+    }
+
+    /// <param name="signatureCheck">Replaces <see cref="SignatureCheck.Check"/>; tests use it to fake signatures.</param>
+    internal ScanEngine(AvDatabase db, YaraRuleSet yara, long maxFileSize, HeuristicOptions? heuristics,
+        UserWritableLocations? writableLocations, Func<string, TrustedSignature?> signatureCheck)
     {
         _db = db;
         _yara = yara;
         MaxFileSize = maxFileSize;
         _heuristics = heuristics ?? new HeuristicOptions();
         _writable = writableLocations ?? UserWritableLocations.ForThisMachine();
+        _signature = signatureCheck;
     }
 
     public long MaxFileSize { get; }
@@ -88,23 +99,29 @@ public sealed class ScanEngine
         {
             return null;
         }
-        var signer = SignatureCheck.TrustedSigner(path);
-        return signer is null
+        var signature = _signature(path);
+        return signature is null
             ? new FileVerdict(path, VerdictKind.Suspicious, sha256, HeuristicThreatName, HeuristicEngine,
                 Score: result.Score, Details: result.Details)
             : new FileVerdict(path, VerdictKind.Clean, sha256, HeuristicThreatName, HeuristicEngine,
-                $"heuristic score {result.Score} ignored: {signer}", result.Score, result.Details);
+                $"heuristic score {result.Score} ignored: {signature.Description}", result.Score, result.Details);
     }
 
     /// <summary>
-    /// A match on a file with a valid trusted signature is reported as clean, with the reason: hash feeds such as
-    /// MalwareBazaar contain genuine Windows files, and quarantining those breaks the system.
+    /// A match on a file signed by Microsoft is reported as clean, with the reason: hash feeds such as MalwareBazaar
+    /// contain genuine Windows files, and quarantining those breaks the system. Any other signature does not exempt
+    /// a match (certificates get stolen or bought for malware), but is named in the reason so the user can see it.
     /// </summary>
-    private static FileVerdict Detected(string path, string sha256, string threatName, string engine)
+    private FileVerdict Detected(string path, string sha256, string threatName, string engine)
     {
-        var signer = SignatureCheck.TrustedSigner(path);
-        return signer is null
-            ? new FileVerdict(path, VerdictKind.Detected, sha256, threatName, engine)
-            : new FileVerdict(path, VerdictKind.Clean, sha256, threatName, engine, $"{threatName} ignored: {signer}");
+        var signature = _signature(path);
+        return signature switch
+        {
+            null => new FileVerdict(path, VerdictKind.Detected, sha256, threatName, engine),
+            { IsMicrosoft: true } => new FileVerdict(path, VerdictKind.Clean, sha256, threatName, engine,
+                $"{threatName} ignored: {signature.Description}"),
+            _ => new FileVerdict(path, VerdictKind.Detected, sha256, threatName, engine,
+                $"{signature.Description}, which does not exempt hash and YARA matches"),
+        };
     }
 }

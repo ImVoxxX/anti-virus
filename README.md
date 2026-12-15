@@ -39,11 +39,11 @@ dotnet test
 Build the `.msi`. It publishes the apps itself, so this is the only command needed:
 
 ```powershell
-dotnet build installer -c Release                         # artifacts\installer\PersonalAV-1.3.0-x64.msi (about 4 MB)
+dotnet build installer -c Release                         # artifacts\installer\PersonalAV-1.4.0-x64.msi (about 4 MB)
 dotnet build installer -c Release -p:SelfContained=true   # ...-x64-selfcontained.msi, bundles .NET (about 90 MB)
 ```
 
-Double-click the `.msi`, or run `msiexec /i PersonalAV-1.3.0-x64.msi /qn` from an elevated prompt for a silent install.
+Double-click the `.msi`, or run `msiexec /i PersonalAV-1.4.0-x64.msi /qn` from an elevated prompt for a silent install.
 It installs to `%ProgramFiles%\PersonalAV`, creates and starts the `PersonalAV` service (automatic start, restarts
 on failure), adds `pav` to the system `PATH`, adds a **PersonalAV** Start menu entry, and registers a logon task that
 starts the tray app elevated for every administrator. The last page offers to open PersonalAV right away.
@@ -106,9 +106,12 @@ $pav = "$env:ProgramFiles\PersonalAV\Cli\pav.exe"
 - **Full scan:** every fixed drive.
 - Files over 100 MB, symlinks and junctions, OneDrive online-only placeholders, and locked or
   access-denied files are skipped and counted, never fatal. Detections are quarantined automatically.
-- A hash or YARA match on a file with a valid, trusted Authenticode signature (embedded or through a Windows
-  catalog) is not a detection: it is logged as "Not quarantining ..." in the service log instead. Hash feeds
-  contain genuine Windows files, and quarantining those breaks the system.
+- A hash or YARA match on a file validly signed by Microsoft (an embedded Authenticode signature or a Windows
+  catalog, chaining to a Microsoft root) is not a detection: it is logged as "Not quarantining ..." in the service
+  log instead. Hash feeds contain genuine Windows files, and quarantining those breaks the system. A signature
+  from any other publisher does not stop a hash or YARA detection, because malware is often signed with stolen
+  or bought certificates. This includes other companies' drivers and apps that Microsoft signs for them (WHQL,
+  attestation and third-party signing). The detection names the signer.
 
 ### Heuristics
 
@@ -129,7 +132,7 @@ quarantined automatically: it is recorded (`pav detections`, **Scan results**) w
 you decide. Quarantine it (`pav quarantine-file <#id>`, or **Quarantine** in Scan results) or, if you know it is safe,
 trust it (`pav trust <#id>`, or **Trust**). Trusting stops the heuristics from reporting that exact file (by
 SHA-256); hash and YARA detections still apply. `pav untrust <sha256>` reverses it. Files with a valid, trusted
-Authenticode signature are never reported as suspicious ("Not flagging ..." in the service log).
+Authenticode signature from any publisher are never reported as suspicious ("Not flagging ..." in the service log).
 
 `pav scan ... --wait` exits with 3 when it detected threats, and 4 when it found only suspicious files.
 
