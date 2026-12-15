@@ -1,21 +1,21 @@
 {
   "type": "personalav-release",
-  "version": "1.3.0",
-  "published": "2026-12-15T18:46:38.7792954+00:00",
-  "notes": "\u002Badded automated release flow",
-  "releaseUrl": "https://github.com/ImVoxxX/anti-virus/releases/tag/V1.3",
+  "version": "1.4.0",
+  "published": "2026-12-15T19:05:07.6720071+00:00",
+  "notes": "V1.4\r\n*hash and YARA matches are only ignored for Microsoft-signed files (embedded or Windows catalog, chaining to a Microsoft root); other publishers\u0027 signatures, including drivers and apps Microsoft signs on their behalf (WHQL, attestation, third-party signing), no longer stop a detection\r\n\u002Bdetections on signed files name the signer in the service log, pav detections and Scan results",
+  "releaseUrl": "https://github.com/ImVoxxX/anti-virus/releases/tag/V1.4",
   "assets": [
     {
       "variant": "framework",
-      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.3/PersonalAV-1.3.0-x64.msi",
-      "sha256": "6ae30bd3dfe31119fc5689286c87940d2954e6069e9af601f354b8b7d16496db",
-      "size": 4648960
+      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.4/PersonalAV-1.4.0-x64.msi",
+      "sha256": "42f43e68b81d0c63558bd991a41bd73abe1b3d55023da2fe2114741505f65fa2",
+      "size": 4653056
     },
     {
       "variant": "selfcontained",
-      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.3/PersonalAV-1.3.0-x64-selfcontained.msi",
-      "sha256": "f823350fd712ac19f72620e0d0c3db1d04c452e61704a038580cedd4ed20409c",
-      "size": 93446837
+      "url": "https://github.com/ImVoxxX/anti-virus/releases/download/V1.4/PersonalAV-1.4.0-x64-selfcontained.msi",
+      "sha256": "a90ecef7e15ae66ea27694d829e83055a4039c6a9b3c89bfb11019f241740396",
+      "size": 93434549
     }
   ]
 }
