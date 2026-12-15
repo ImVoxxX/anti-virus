@@ -1,0 +1,167 @@
+# Builds and tests every push to main. When <Version> in Directory.Build.props is newer than the version
+# app/latest.json announces, it also publishes that version:
+#   1. builds both installers (job "build", which never sees the signing key),
+#   2. waits for approval on the "release" environment, the only place the signing key is stored,
+#   3. signs app/latest.json for exactly those installers,
+#   4. uploads the installers to the GitHub release V<major>.<minor> (V<major>.<minor>.<patch> when patch > 0),
+#   5. commits the signed manifest to main; installed copies see the update from this moment on,
+#   6. checks the published release with the signer's "verify --online".
+# Release notes are the message of the commit that last changed Directory.Build.props (the version bump).
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        run: dotnet test tests/PersonalAV.Tests -c Release
+
+      - name: Check the signed manifests
+        run: dotnet run --project tools/PersonalAV.RuleSigner -c Release -- verify
+
+      - name: Decide whether to release
+        id: version
+        run: |
+          $version = [version](Select-Xml -Path Directory.Build.props -XPath '//Version').Node.InnerText.Trim()
+          $published = [version]'0.0.0'
+          if (Test-Path app/latest.json) {
+            $published = [version](Get-Content app/latest.json -Raw | ConvertFrom-Json).version
+          }
+          $v = '{0}.{1}.{2}' -f $version.Major, $version.Minor, [Math]::Max($version.Build, 0)
+          $tag = if ($version.Build -gt 0) { "V$v" } else { 'V{0}.{1}' -f $version.Major, $version.Minor }
+          if ($version -le $published) {
+            Write-Host "Version $v is already published (app/latest.json announces $published); nothing to release."
+            "release=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "::error::Tag $tag already exists. Delete that release and tag on GitHub, or bump <Version> again."
+            exit 1
+          }
+          Write-Host "Releasing $v as $tag (app/latest.json announces $published)."
+          "release=true" >> $env:GITHUB_OUTPUT
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $notes = (git log -1 --format=%B -- Directory.Build.props | Out-String).Trim()
+          if ($notes.Length -gt 2000) { $notes = $notes.Substring(0, 2000) }
+          [IO.File]::WriteAllText("$PWD/artifacts/release-notes.txt", $notes)
+          exit 0
+
+      - name: Build installers
+        if: steps.version.outputs.release == 'true'
+        run: |
+          dotnet build installer -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build installer -c Release -p:SelfContained=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem artifacts/installer/*.msi | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.release == 'true'
+        with:
+          name: release
+          path: |
+            artifacts/installer/*.msi
+            artifacts/release-notes.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    runs-on: windows-latest
+    # Create this environment with yourself as a required reviewer, and keep the signing key as its secret.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: artifacts
+
+      - name: Sign app/latest.json
+        env:
+          SIGNING_KEY: ${{ secrets.PERSONALAV_SIGNING_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
+            Write-Host "::error::The PERSONALAV_SIGNING_KEY secret of the release environment is missing."
+            exit 1
+          }
+          $key = Join-Path $env:RUNNER_TEMP 'signing-key.pem'
+          try {
+            [IO.File]::WriteAllText($key, $env:SIGNING_KEY)
+            $notes = Get-Content artifacts/release-notes.txt -Raw
+            dotnet run --project tools/PersonalAV.RuleSigner -c Release -- release $key --version $env:VERSION --tag $env:TAG --notes "$notes"
+            exit $LASTEXITCODE
+          }
+          finally {
+            Remove-Item $key -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload installers to the GitHub release
+        run: |
+          $files = (Get-ChildItem artifacts/installer/*.msi).FullName
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # A re-run of this job: same build, so replacing the files keeps them matching the manifest.
+            gh release upload $env:TAG @files --clobber
+          } else {
+            gh release create $env:TAG @files --target $env:GITHUB_SHA --title $env:TAG --notes-file artifacts/release-notes.txt
+          }
+          exit $LASTEXITCODE
+
+      - name: Publish the manifest on main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/latest.json app/latest.json.sig
+          git commit -m "$env:TAG`n+release manifest"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # main may have moved while the release waited for approval; only app/ changes here, so rebasing is safe.
+          git fetch origin main
+          git rebase origin/main
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git push origin HEAD:main
+          exit $LASTEXITCODE
+
+      - name: Verify the published release
+        run: dotnet run --project tools/PersonalAV.RuleSigner -c Release -- verify --online
